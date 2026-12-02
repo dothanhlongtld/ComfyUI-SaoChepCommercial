@@ -92,21 +92,28 @@ must require v2.
 `AWGMemoryRelayVSR` accepts `images: AWG_FRAMES` and `model: RELAYVSR_MODEL`
 from the upstream RelayVSR model loader, streams frames through the loader-owned
 engine, and writes scaled RGB frames to a new bounded stage. The optional
-`sr_ratio` input accepts 2 or 4 and defaults to 4 for existing workflows. Explicit
-2 normally requires native X2 geometry; optional `allow_x4_downsample` (BOOLEAN,
-default `False`) opts into requesting ratio 2 from native X4 checkpoints. The pinned
-engine crops and downsamples each frame with antialiased bicubic before returning
-it to the CPU; the bridge does not resize again. A ratio of 2 rejects missing or
-unknown checkpoint geometry. Provision the upstream ComfyUI RelayVSR custom node
+`sr_ratio` accepts 2, 3, or 4 and defaults to 4. Native X2 supports ratio 2.
+To request ratio 2 or 3 from native X4 weights, set `allow_x4_downsample=True`
+(default: `False`). Ratio 3 also requires an engine version that supports X4→3×.
+The engine crops the prediction and downsamples to the requested size with
+antialiased bicubic interpolation; the bridge does not resize again. Ratios 2
+and 3 reject missing or unknown checkpoint geometry. Provision the upstream ComfyUI RelayVSR custom node
 and its model bundle before execution; the loader
 owns model loading, residency, and offload through ComfyUI. This bridge neither
 loads checkpoints itself nor unloads the shared model. Finite float RGB frames
 are clamped to `[0,1]` and rounded to uint8 at the RelayVSR input boundary,
 matching the upstream pixel conversion. This accepts normal bicubic/Lanczos
 resize overshoot without modifying stored source frames; NaN/Infinity and
-unsupported integer pixel types remain errors.
+unsupported integer pixel types remain errors. Optional `max_input_pixels` is a
+nonnegative integer defaulting to `0` (disabled); it constrains the actual stored
+frame width×height. Frames within budget use the unchanged input path. Over-budget
+frames are streamed one at a time through antialiased bicubic proportional resize,
+using even dimensions from the shared floor-square-root geometry rule; no padding
+or crop is introduced. Resizing happens before uint8 model-input quantization, and
+outputs are validated against exactly `sr_ratio` times the resized H/W. A positive
+budget too small to produce nonzero aligned dimensions is rejected.
 Callers may feed native generated frames directly into Relay, then apply clarity;
-no pre-resize or fixed final delivery size is imposed by this bridge. The node performs no installs, downloads, or inference CLI calls.
+no fixed final delivery size is imposed by this bridge. The node performs no installs, downloads, or inference CLI calls.
 CPU-mocked tests do not prove real ComfyUI/GPU activation, checkpoint runtime
 compatibility, memory/cancellation behavior, or output quality. Checkpoint
 commercial licensing must be verified by the deployer before activation or
@@ -129,7 +136,7 @@ consumer discards the files. The worker owns interruption, execution-group shutd
 and attempt cleanup. Input loading/SAM3 are unchanged, so this is not a guarantee of
 constant total memory, lower cost, or a particular GPU fit.
 
-CPU-only business checks (requires NumPy and pytest, not Torch or model downloads):
+CPU-only business checks require NumPy and pytest. The RelayVSR pixel-budget tests also require CPU PyTorch to check bicubic interpolation on real tensors. No GPU or model downloads are needed:
 
 ```sh
 python -m pytest -q --confcutdir=tests tests/test_bounded_frame_store.py tests/test_frame_store_contract.py tests/test_bounded_video_nodes.py tests/test_bounded_clarity_numeric.py tests/test_relayvsr_node.py tests/test_source_aspect_sizing.py
